@@ -92,7 +92,6 @@ async def main(address):
         
         # Initialize client (not connected yet)
         device_client: DeviceClient = DeviceClient(device_info.address, max_level=16, initial_level=2, shock_mode=ShockMode.ACCUPUNCTURE)
-        
         # Clear any lingering connection from past process
         await device_client.disconnect()
         
@@ -102,23 +101,17 @@ async def main(address):
             
         for c in device_client.client.services.characteristics.values():
             print(f"uuid: {c.uuid}\n\tservice uuid: {c.service_uuid}")
-        print(6)
 
         await device_client.set_mode(ShockMode.ACCUPUNCTURE)
-        time.sleep(0.1)
-        print(7)
+        # time.sleep(0.1)
+
         await device_client.start()
-        print(8)
-        await device_client.set_level(3)
-        print(9)
+        await device_client.set_level(5)
         time.sleep(2)
         
         await device_client.stop()
-        print(10)
-    
     finally:
         await device_client.disconnect()
-        print(11)
         # TODO: Periodically send packets to keep EMS device on
 
 if __name__ == "__main__":
