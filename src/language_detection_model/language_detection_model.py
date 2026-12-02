@@ -1,5 +1,6 @@
 import numpy as np
 from speechbrain.inference.classifiers import EncoderClassifier
+from torch import from_numpy
 
 
 class LanguageDetectionModel:
@@ -31,8 +32,8 @@ class LanguageDetectionModel:
             Output:
                 (en: English, 0.9867218732833862)
         """
-
-        prediction = self.model.classify_batch(audio)
+        tensor = from_numpy(audio).to("cpu")
+        prediction = self.model.classify_batch(tensor)
         predicted_language = prediction[3][0]
         predicted_score = prediction[1].exp().item()
 
