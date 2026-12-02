@@ -57,7 +57,6 @@ def setup(devices: tuple[str, str]) -> None:
 count = 0
 count_2 = 0
 def callback(indata: np.ndarray, frames: int, time_cdata, status: sd.CallbackFlags,) -> None:
-    #TODO: queue data is corrupt, are we scoping correctly within threads? -----------------
     indata = indata[:]
     global count
     for n in range(len(indata)):
@@ -71,6 +70,7 @@ def callback(indata: np.ndarray, frames: int, time_cdata, status: sd.CallbackFla
                     wf.writeframes(indata.tobytes())
         queue_ready.set()
 def get_batch() -> np.ndarray:
+    #TODO: Audio is dropping out in audio batch (potential pattern - happening towards beginning? keep investigating)
     try:
         batch_size: int = BLOCK_SIZE * 94 # 2 seconds of audio = approximately 94 blocks (block size 1024)
         batch_list: np.ndarray = np.ndarray(shape=(batch_size), dtype=FORMAT)
