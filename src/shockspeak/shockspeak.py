@@ -3,7 +3,7 @@ import threading
 
 import numpy as np
 
-from audio_pipeline import AudioPipeline, queue_ready_event
+from audio_pipeline import AudioPipeline, gain_preprocessor, queue_ready_event
 from language_detection_model import LanguageDetectionModel
 
 # Initialize thread events/objects
@@ -18,15 +18,18 @@ def model_inference(model: LanguageDetectionModel, audio_pipeline: AudioPipeline
             audio = audio_pipeline.get_batch()
         except BufferError as e:
             raise BufferError(e)
+        
         processed_audio: np.ndarray = audio_pipeline.preprocess_audio(audio)
         prediction = model.predict_language(processed_audio)
         print(prediction)
+    
+    print("Thread ending...")
 
 def main() -> int:
     # devices = ("USB PnP Sound Device", "Aladdin’s AirPods")
     # devices = ("MacBook Pro Microphone", "MacBook Pro Speakers")
     devices = ("MacBook Pro Microphone", "Aladdin’s AirPods")
-    audio_pipeline: AudioPipeline = AudioPipeline(devices=devices, debug=True)
+    audio_pipeline: AudioPipeline = AudioPipeline(devices=devices, audio_preprocessor_pipeline=[gain_preprocessor], debug=True,)
     
     # Load language detection model
     model_name: str = "speechbrain/lang-id-voxlingua107-ecapa"
@@ -41,8 +44,9 @@ def main() -> int:
             stop_event.wait()
     except KeyboardInterrupt:
         stop_event.set()
+        model_inference_thread.join()
+        return 0
     
-    model_inference_thread.join()
     return 0
     
 if __name__ == "__main__":

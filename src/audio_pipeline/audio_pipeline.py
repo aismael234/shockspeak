@@ -1,6 +1,8 @@
 import threading
 import wave
+from collections.abc import Callable
 from queue import Empty, Queue
+from typing import Concatenate
 
 import numpy as np
 import sounddevice as sd
@@ -14,13 +16,16 @@ BLOCK_SIZE = 1024
 BLOCKS_PER_SECOND = 47
 WINDOW_DURATION = 3 # seconds
 WINDOW_SIZE = BLOCK_SIZE * BLOCKS_PER_SECOND * WINDOW_DURATION
-GAIN = 2
 
 queue_ready_event: threading.Event = threading.Event()
 audio_queue: Queue = Queue(maxsize=WINDOW_SIZE * 4) # buffer is 4 times size of intended model input, crash when overflowed for now
 
+
+
 class AudioPipeline:
-    def __init__(self, devices: tuple[str, str], debug: bool = False):
+    def __init__(self, devices: tuple[str, str], 
+                 debug: bool = False, 
+                 audio_preprocessor_pipeline: list[Callable[Concatenate[np.ndarray, ...], np.ndarray]] | None = None):
         # Initialize thread events/objects
         self.debug: bool = debug
         self._file_count: int = 0
@@ -29,13 +34,14 @@ class AudioPipeline:
         input: str = devices[0]
         output: str = devices[1]
         sd.default.device = (input, output)
-        
         # Find default sample rate of microphone
         input_info = sd.query_devices(input)
         input_native_sample_rate: int = int(input_info["default_samplerate"])
         sd.default.samplerate = input_native_sample_rate
         
-        # Create downsampler
+        # Define preprocessing function to add optional effects/filters to incoming audio (e.g. boost noise cancellation)
+        self.audio_preprocessor_pipeline = audio_preprocessor_pipeline
+        # Set downsampler that converts incoming audio to match data that language detection model was trained on
         self.downsampler: soxr.ResampleStream = soxr.ResampleStream(
         in_rate=sd.default.samplerate, out_rate=TARGET_SAMPLE_RATE, num_channels=CHANNELS, dtype=np.dtype(np.int16).name,
         )
@@ -68,21 +74,36 @@ class AudioPipeline:
                 wf.writeframes(batch_arr.tobytes())
             self._file_count += 1
 
+        
         return batch_arr
     
-        # Boost input volume. Then, downsample to 16_000Hz to match model training data.
+    # Downsample to rate set by initialized downsampler (e.g. lang-id-voxlingua107-ecapa trained on 16kHz data)
+    def _downsample_audio(self, audio: np.ndarray) -> np.ndarray:
+        return self.downsampler.resample_chunk(audio)
+    
+    # TODO: Add support for varying function signatures (e.g. def gain(audio, 2), def supress_noise(audio))
     def preprocess_audio(self, audio: np.ndarray) -> np.ndarray:
-        processed_audio = np.clip(audio * GAIN, np.iinfo(FORMAT).min, np.iinfo(FORMAT).max)
-        downsampled_audio = self.downsampler.resample_chunk(processed_audio)
-        return downsampled_audio
+        if self.audio_preprocessor_pipeline:
+            for preprocessor in self.audio_preprocessor_pipeline:
+                audio = preprocessor(audio)
+        return audio
 
+    # Add audio to queue for later consumption
+    @staticmethod
+    def _callback(indata: np.ndarray, frames: int, time_cdata, status: sd.CallbackFlags) -> None:
+                indata_copy = indata.copy()
+                for n in range(frames):
+                    audio_queue.put(indata_copy[n])
+                    if audio_queue.qsize() >= WINDOW_SIZE:
+                        # Notify model inference worker thread that queue has met minimum size threshold
+                        queue_ready_event.set()
+                        
     def input_stream(self, samplerate=sd.default.samplerate, channels=CHANNELS, blocksize=BLOCK_SIZE, dtype=FORMAT):
-        return sd.InputStream(samplerate=samplerate, channels=channels, blocksize=blocksize, dtype=dtype, callback=_callback)
+        return sd.InputStream(samplerate=samplerate, channels=channels, blocksize=blocksize, dtype=dtype, callback=self._callback)
 
-def _callback(indata: np.ndarray, frames: int, time_cdata, status: sd.CallbackFlags) -> None:
-            indata_copy = indata.copy()
-            for n in range(frames):
-                audio_queue.put(indata_copy[n])
-                if audio_queue.qsize() >= WINDOW_SIZE:
-                    # Notify model inference worker thread that queue has met minimum size threshold
-                    queue_ready_event.set()
+
+# Boost input volume.
+def gain_preprocessor(audio: np.ndarray) -> np.ndarray:
+    gain = 2
+    boosted_audio = np.clip(audio * gain, np.iinfo(FORMAT).min, np.iinfo(FORMAT).max)
+    return boosted_audio
