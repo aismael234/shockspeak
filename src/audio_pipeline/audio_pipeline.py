@@ -10,12 +10,14 @@ import soxr
 FORMAT = np.int16
 CHANNELS = 1
 TARGET_SAMPLE_RATE = 16000
-# WINDOW_DURATION = 3 # seconds
 BLOCK_SIZE = 1024
+BLOCKS_PER_SECOND = 47
+WINDOW_DURATION = 3 # seconds
+WINDOW_SIZE = BLOCK_SIZE * BLOCKS_PER_SECOND * WINDOW_DURATION
 GAIN = 2
 
 queue_ready_event: threading.Event = threading.Event()
-audio_queue: Queue = Queue(maxsize=BLOCK_SIZE * 94 * 4) # 8 second buffer, crash when overflowed for now
+audio_queue: Queue = Queue(maxsize=WINDOW_SIZE * 4) # buffer is 4 times size of intended model input, crash when overflowed for now
 
 class AudioPipeline:
     def __init__(self, devices: tuple[str, str], debug: bool = False):
@@ -39,7 +41,7 @@ class AudioPipeline:
         )
 
     def get_batch(self) -> np.ndarray:
-        batch_size: int = BLOCK_SIZE * 94 # 2 seconds of audio = approximately 94 blocks (block size 1024)
+        batch_size: int = WINDOW_SIZE # 1 second of audio = approximately 47 blocks (block size 1024)
         temp_list = []
         batch_arr: np.ndarray = np.zeros(shape=(batch_size), dtype=FORMAT)
         
@@ -81,6 +83,6 @@ def _callback(indata: np.ndarray, frames: int, time_cdata, status: sd.CallbackFl
             indata_copy = indata.copy()
             for n in range(frames):
                 audio_queue.put(indata_copy[n])
-                if audio_queue.qsize() >= BLOCK_SIZE * 94:
+                if audio_queue.qsize() >= WINDOW_SIZE:
                     # Notify model inference worker thread that queue has met minimum size threshold
                     queue_ready_event.set()

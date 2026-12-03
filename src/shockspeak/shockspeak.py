@@ -2,7 +2,6 @@ import sys
 import threading
 
 import numpy as np
-import soxr
 
 from audio_pipeline import AudioPipeline, queue_ready_event
 from language_detection_model import LanguageDetectionModel
