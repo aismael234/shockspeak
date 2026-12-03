@@ -1,0 +1,86 @@
+import threading
+import wave
+from queue import Empty, Queue
+
+import numpy as np
+import sounddevice as sd
+import soxr
+
+# Audio spec that the speechbrain's model was trained on. Input microphone with the same spec was intentionally selected.
+FORMAT = np.int16
+CHANNELS = 1
+TARGET_SAMPLE_RATE = 16000
+# WINDOW_DURATION = 3 # seconds
+BLOCK_SIZE = 1024
+GAIN = 2
+
+queue_ready_event: threading.Event = threading.Event()
+audio_queue: Queue = Queue(maxsize=BLOCK_SIZE * 94 * 4) # 8 second buffer, crash when overflowed for now
+
+class AudioPipeline:
+    def __init__(self, devices: tuple[str, str], debug: bool = False):
+        # Initialize thread events/objects
+        self.debug: bool = debug
+        self._file_count: int = 0
+
+        # Setup input/output devices
+        input: str = devices[0]
+        output: str = devices[1]
+        sd.default.device = (input, output)
+        
+        # Find default sample rate of microphone
+        input_info = sd.query_devices(input)
+        input_native_sample_rate: int = int(input_info["default_samplerate"])
+        sd.default.samplerate = input_native_sample_rate
+        
+        # Create downsampler
+        self.downsampler: soxr.ResampleStream = soxr.ResampleStream(
+        in_rate=sd.default.samplerate, out_rate=TARGET_SAMPLE_RATE, num_channels=CHANNELS, dtype=np.dtype(np.int16).name,
+        )
+
+    def get_batch(self) -> np.ndarray:
+        batch_size: int = BLOCK_SIZE * 94 # 2 seconds of audio = approximately 94 blocks (block size 1024)
+        temp_list = []
+        batch_arr: np.ndarray = np.zeros(shape=(batch_size), dtype=FORMAT)
+        
+        try:
+            for _ in range(max(0, audio_queue.qsize() - batch_size)):
+                # Crop out any old audio if any, only get last 2 seconds
+                # qsize() value will drift after initial check as producer adds to queue but that's alright
+                audio_queue.get_nowait()
+            for i in range(batch_size):
+                frame = audio_queue.get_nowait()
+                temp_list.append(frame[0])
+        except Empty:
+            raise BufferError("The audio queue is empty!")
+
+        queue_ready_event.clear() # Clear queue ready event for next batch
+
+        batch_arr = np.array(temp_list, dtype=FORMAT)
+        
+        if self.debug:
+            with wave.open(f"audio_{self._file_count}.wav", "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(48000)
+                wf.writeframes(batch_arr.tobytes())
+            self._file_count += 1
+
+        return batch_arr
+    
+        # Boost input volume. Then, downsample to 16_000Hz to match model training data.
+    def preprocess_audio(self, audio: np.ndarray) -> np.ndarray:
+        processed_audio = np.clip(audio * GAIN, np.iinfo(FORMAT).min, np.iinfo(FORMAT).max)
+        downsampled_audio = self.downsampler.resample_chunk(processed_audio)
+        return downsampled_audio
+
+    def input_stream(self, samplerate=sd.default.samplerate, channels=CHANNELS, blocksize=BLOCK_SIZE, dtype=FORMAT):
+        return sd.InputStream(samplerate=samplerate, channels=channels, blocksize=blocksize, dtype=dtype, callback=_callback)
+
+def _callback(indata: np.ndarray, frames: int, time_cdata, status: sd.CallbackFlags) -> None:
+            indata_copy = indata.copy()
+            for n in range(frames):
+                audio_queue.put(indata_copy[n])
+                if audio_queue.qsize() >= BLOCK_SIZE * 94:
+                    # Notify model inference worker thread that queue has met minimum size threshold
+                    queue_ready_event.set()

@@ -6,7 +6,10 @@ dist/
 wheels/
 *.egg-info
 
+**/tmp
+
 # Virtual environments
 .venv
 
-**/tmp
+# IDE files
+.vscode

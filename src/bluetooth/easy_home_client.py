@@ -1,19 +1,20 @@
 import asyncio
-import time
 from enum import Enum
 
-from bleak import BleakClient, BleakGATTCharacteristic, BleakScanner
+from bleak import BleakClient, BleakScanner
 from bleak.backends.device import BLEDevice
+
+from .device_client import DeviceClient
 
 
 class ShockMode(Enum):
     ACCUPUNCTURE = bytes.fromhex("06000309")
 
-class Actions(Enum):
+class _Actions(Enum):
     START = bytes.fromhex("0100090A")
     STOP = bytes.fromhex("01000607")
 
-class DeviceClient:
+class EasyHomeClient(DeviceClient):
     def __init__(self, device_address: str = "01:B6:EC:D8:7A:4F", gatt_characteristic: str = "6e401572-b5a3-f393-e0a9-e50e24dcca9e", 
                  initial_level: int = 1, max_level: int = 8, shock_mode: ShockMode = ShockMode.ACCUPUNCTURE):
         self.client: BleakClient = BleakClient(device_address)
@@ -25,9 +26,7 @@ class DeviceClient:
         self.setup_completed: bool = False
         self.shock_mode: ShockMode = shock_mode
 
-    def notification_handler(self, sender: BleakGATTCharacteristic, data: bytearray):
-        print(f"{sender}: {data}")
-        
+
     async def connect(self):
         # Connect to EMS device
         return await self.client.connect()
@@ -38,18 +37,18 @@ class DeviceClient:
 
     async def start(self):
         # Start EMS device
-        return await self.client.write_gatt_char(self.gatt_characteristic, Actions.START.value)
+        return await self.client.write_gatt_char(self.gatt_characteristic, _Actions.START.value)
     
     async def stop(self):
         # Stop EMS device
-        return await self.client.write_gatt_char(self.gatt_characteristic, Actions.STOP.value)
+        return await self.client.write_gatt_char(self.gatt_characteristic, _Actions.STOP.value)
 
     async def set_mode(self, mode: ShockMode):
         # Set EMS device shock mode (e.g. accupuncture)
         return await self.client.write_gatt_char(self.gatt_characteristic, mode.value)
 
     # Generate device packet format for level adjustment packet
-    def calculate_level_code(self, level: int) -> bytes:
+    def _calculate_level_code(self, level: int) -> bytes:
         LEVEL_INCREMENT: int = 1285
         LEVEL_PACKET_OFFSET: int = 3
         LEVEL_PACKET_HEADER: bytes = bytes.fromhex("0300") 
@@ -62,7 +61,7 @@ class DeviceClient:
             raise ValueError(f"Level must be between 1 and {self.max_level}")
         
         return await self.client.write_gatt_char(self.gatt_characteristic, 
-                                    self.calculate_level_code(level), 
+                                    self._calculate_level_code(level), 
                                     response=False)
         
     async def setup(self, level: int = 1) -> None:
@@ -91,27 +90,28 @@ async def main(address):
         print(f"Found device -> {device_info}")
         
         # Initialize client (not connected yet)
-        device_client: DeviceClient = DeviceClient(device_info.address, max_level=16, initial_level=2, shock_mode=ShockMode.ACCUPUNCTURE)
+        easy_home_client: EasyHomeClient = EasyHomeClient(device_info.address, max_level=16, initial_level=2, shock_mode=ShockMode.ACCUPUNCTURE)
         # Clear any lingering connection from past process
-        await device_client.disconnect()
+        await easy_home_client.disconnect()
         
         print("Connecting to device...")
-        await device_client.setup()
+        await easy_home_client.setup()
         print("Connection successful.")
             
-        for c in device_client.client.services.characteristics.values():
+        for c in easy_home_client.client.services.characteristics.values():
             print(f"uuid: {c.uuid}\n\tservice uuid: {c.service_uuid}")
 
-        await device_client.set_mode(ShockMode.ACCUPUNCTURE)
-        # time.sleep(0.1)
+        await easy_home_client.set_mode(ShockMode.ACCUPUNCTURE)
+        # await asyncio.sleep(0.1)
 
-        await device_client.start()
-        await device_client.set_level(5)
-        time.sleep(2)
+        await easy_home_client.start()
+        await easy_home_client.set_level(5)
+        await asyncio.sleep(2)
+
         
-        await device_client.stop()
+        await easy_home_client.stop()
     finally:
-        await device_client.disconnect()
+        await easy_home_client.disconnect()
         # TODO: Periodically send packets to keep EMS device on
 
 if __name__ == "__main__":
