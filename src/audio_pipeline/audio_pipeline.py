@@ -29,6 +29,7 @@ class AudioPipeline:
         # Initialize thread events/objects
         self.debug: bool = debug
         self._file_count: int = 0
+        self.sd = sd
 
         # Setup input/output devices
         input: str = devices[0]
@@ -45,11 +46,16 @@ class AudioPipeline:
         self.downsampler: soxr.ResampleStream = soxr.ResampleStream(
         in_rate=sd.default.samplerate, out_rate=TARGET_SAMPLE_RATE, num_channels=CHANNELS, dtype=np.dtype(np.int16).name,
         )
+    
+    
+    def set_audio_preprocessor_pipeline(self, 
+                                        pipeline: list[Callable[Concatenate[np.ndarray, ...], np.ndarray]] | None = None):
+        self.audio_preprocessor_pipeline = pipeline
 
     def get_batch(self) -> np.ndarray:
         batch_size: int = WINDOW_SIZE # 1 second of audio = approximately 47 blocks (block size 1024)
         temp_list = []
-        batch_arr: np.ndarray = np.zeros(shape=(batch_size), dtype=FORMAT)
+        batch_arr: np.ndarray
         
         try:
             for _ in range(max(0, audio_queue.qsize() - batch_size)):
@@ -67,12 +73,11 @@ class AudioPipeline:
         batch_arr = np.array(temp_list, dtype=FORMAT)
         
         if self.debug:
-            with wave.open(f"audio_{self._file_count}.wav", "wb") as wf:
-                wf.setnchannels(1)
+            with wave.open(f"audio_get_batch_{self._file_count}.wav", "wb") as wf:
+                wf.setnchannels(CHANNELS)
                 wf.setsampwidth(2)
-                wf.setframerate(48000)
+                wf.setframerate(self.sd.default.samplerate)
                 wf.writeframes(batch_arr.tobytes())
-            self._file_count += 1
 
         
         return batch_arr
@@ -83,10 +88,19 @@ class AudioPipeline:
     
     # TODO: Add support for varying function signatures (e.g. def gain(audio, 2), def supress_noise(audio))
     def preprocess_audio(self, audio: np.ndarray) -> np.ndarray:
+        audio_copy = audio.copy()
         if self.audio_preprocessor_pipeline:
             for preprocessor in self.audio_preprocessor_pipeline:
-                audio = preprocessor(audio)
-        return audio
+                audio_copy = preprocessor(audio_copy)
+        audio_copy = self._downsample_audio(audio_copy)
+        if self.debug:
+                    with wave.open(f"audio_preprocess_audio_{self._file_count}.wav", "wb") as wf:
+                        wf.setnchannels(CHANNELS)
+                        wf.setsampwidth(2)
+                        wf.setframerate(TARGET_SAMPLE_RATE)
+                        wf.writeframes(audio_copy.tobytes())
+                    self._file_count += 1
+        return audio_copy
 
     # Add audio to queue for later consumption
     @staticmethod
@@ -98,8 +112,13 @@ class AudioPipeline:
                         # Notify model inference worker thread that queue has met minimum size threshold
                         queue_ready_event.set()
                         
-    def input_stream(self, samplerate=sd.default.samplerate, channels=CHANNELS, blocksize=BLOCK_SIZE, dtype=FORMAT):
-        return sd.InputStream(samplerate=samplerate, channels=channels, blocksize=blocksize, dtype=dtype, callback=self._callback)
+    def input_stream(self, stop_event: threading.Event, samplerate=sd.default.samplerate, channels=CHANNELS, blocksize=BLOCK_SIZE, dtype=FORMAT,):
+        input_stream = sd.InputStream(samplerate=samplerate, channels=channels, blocksize=blocksize, dtype=dtype, callback=self._callback)
+        try:
+            with input_stream:
+                stop_event.wait()
+        except KeyboardInterrupt:
+            stop_event.set()
 
 
 # Boost input volume.

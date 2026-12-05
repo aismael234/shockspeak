@@ -17,34 +17,52 @@ class _Actions(Enum):
 class EasyHomeClient(DeviceClient):
     def __init__(self, device_address: str = "01:B6:EC:D8:7A:4F", gatt_characteristic: str = "6e401572-b5a3-f393-e0a9-e50e24dcca9e", 
                  initial_level: int = 1, max_level: int = 8, shock_mode: ShockMode = ShockMode.ACCUPUNCTURE):
-        self.client: BleakClient = BleakClient(device_address)
+        self.client: BleakClient | None = None
         # Device property ID that allows the client to start/stop/adjust shock and intensity
-        # gatt == generic attribute
+        # gatt -> generic attribute
+        self.device_address: str = device_address
         self.gatt_characteristic: str = gatt_characteristic
-        self.initial_level = initial_level
+        self.level = initial_level
         self.max_level: int = max_level
         self.setup_completed: bool = False
         self.shock_mode: ShockMode = shock_mode
+    
 
+    async def initialize_client(self) -> None:
+        device_info: BLEDevice | None = await BleakScanner.find_device_by_name(self.device_address)
+        if device_info is None:
+            raise ConnectionError("Device was not found. Make sure TENS unit is on.")
+        
+        self.client = BleakClient(device_info.address)
 
     async def connect(self):
         # Connect to EMS device
+        if not self.client:
+            raise RuntimeError("Client first needs to be initialized with initialize_client().")
         return await self.client.connect()
     
     async def disconnect(self):
         # Disconnect from EMS device
+        if not self.client:
+            raise RuntimeError("Client first needs to be initialized with initialize_client().")
         return await self.client.disconnect()
 
-    async def start(self):
+    async def _start(self):
         # Start EMS device
+        if not self.client:
+            raise RuntimeError("Client first needs to be initialized with initialize_client().")
         return await self.client.write_gatt_char(self.gatt_characteristic, _Actions.START.value)
     
-    async def stop(self):
+    async def _stop(self):
         # Stop EMS device
+        if not self.client:
+            raise RuntimeError("Client first needs to be initialized with initialize_client().")
         return await self.client.write_gatt_char(self.gatt_characteristic, _Actions.STOP.value)
 
     async def set_mode(self, mode: ShockMode):
         # Set EMS device shock mode (e.g. accupuncture)
+        if not self.client:
+            raise RuntimeError("Client first needs to be initialized with initialize_client().")
         return await self.client.write_gatt_char(self.gatt_characteristic, mode.value)
 
     # Generate device packet format for level adjustment packet
@@ -54,7 +72,9 @@ class EasyHomeClient(DeviceClient):
         LEVEL_PACKET_HEADER: bytes = bytes.fromhex("0300") 
         return LEVEL_PACKET_HEADER + (level * LEVEL_INCREMENT + LEVEL_PACKET_OFFSET).to_bytes(2)
     
-    async def set_level(self, level: int):
+    async def _set_level(self, level: int):
+        if not self.client:
+            raise RuntimeError("Client first needs to be initialized with initialize_client().")
         # Set EMS power level
         # Max level is 20. Setting limit for safety.
         if (level < 1 or level > self.max_level):
@@ -67,15 +87,19 @@ class EasyHomeClient(DeviceClient):
     async def setup(self, level: int = 1) -> None:
         await self.connect()
         await self.set_mode(self.shock_mode)
-        await self.set_level(level)
+        await self._set_level(level)
         self.setup_completed = True
         
-    async def shock(self, duration: float = 1.0) -> None:
+    async def shock(self, duration: float = 1.0, level: int | None = None) -> None:
         if not self.setup_completed:
             raise AttributeError(f"DeviceClient has not been set up yet with setup(). Call setup() first. setup_completed value: {self.setup_completed}")
-        await self.start()
+        if level:
+            self.level = level
+        await self._start()
+        await asyncio.sleep(0.2)
+        await self._set_level(self.level)
         await asyncio.sleep(duration)
-        await self.stop()
+        await self._stop()
     
 
 
@@ -97,19 +121,18 @@ async def main(address):
         print("Connecting to device...")
         await easy_home_client.setup()
         print("Connection successful.")
-            
+        
+        if easy_home_client.client is None:
+            raise RuntimeError("Client needs to be initialized with initialize_client()")
+        
         for c in easy_home_client.client.services.characteristics.values():
             print(f"uuid: {c.uuid}\n\tservice uuid: {c.service_uuid}")
 
         await easy_home_client.set_mode(ShockMode.ACCUPUNCTURE)
         # await asyncio.sleep(0.1)
 
-        await easy_home_client.start()
-        await easy_home_client.set_level(5)
-        await asyncio.sleep(2)
-
-        
-        await easy_home_client.stop()
+        await easy_home_client.shock(duration=2)
+        await easy_home_client._set_level(5)
     finally:
         await easy_home_client.disconnect()
         # TODO: Periodically send packets to keep EMS device on
